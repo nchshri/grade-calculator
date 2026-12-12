@@ -44,7 +44,7 @@ const server = createServer(async (req, res) => {
       return res.end(content);
     }
     if (route === "GET /api/state") {
-      return json(200, { grades: await load("grades.json", null), settings: await load("settings.json", { courses: {} }), added: await load("added.json", []) });
+      return json(200, { grades: await load("grades.json", null), settings: await load("settings.json", { courses: {} }), added: await load("added.json", []), transcript: await load("transcript.json", null) });
     }
     if (route === "POST /api/sync") return json(200, await sync());
     if (route === "PUT /api/settings") {

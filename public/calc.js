@@ -5,6 +5,31 @@ export const DEFAULT_SCALE = [
   ["C+", 77], ["C", 73], ["C-", 70], ["D+", 67], ["D", 63], ["D-", 60], ["F", 0],
 ];
 
+/** Purdue grade points. A+ counts the same as A. */
+export const GRADE_POINTS = { "A+": 4, A: 4, "A-": 3.7, "B+": 3.3, B: 3, "B-": 2.7, "C+": 2.3, C: 2, "C-": 1.7, "D+": 1.3, D: 1, "D-": 0.7, F: 0 };
+
+export const bestLetter = (letters) => letters.filter((l) => l in GRADE_POINTS).sort((a, b) => GRADE_POINTS[b] - GRADE_POINTS[a])[0] ?? null;
+
+/**
+ * GPA after this semester. letters: { courseCode: letter }. A course with no letter
+ * yet is left out, and so is its effect on an earlier attempt. Once a retake has a
+ * letter, it replaces the earlier grade, even when the new one is lower.
+ */
+export function predictGpa(transcript, letters) {
+  const graded = transcript.current.filter((c) => letters[c.code] in GRADE_POINTS);
+  const retaken = new Set(graded.map((c) => c.code));
+  const sum = (list, f) => list.reduce((s, c) => s + f(c), 0);
+  const kept = transcript.past.filter((c) => !retaken.has(c.code));
+  const credits = sum(graded, (c) => c.credits);
+  const points = sum(graded, (c) => c.credits * GRADE_POINTS[letters[c.code]]);
+  const ratio = (p, c) => (c > 0 ? p / c : null);
+  return {
+    before: ratio(sum(transcript.past, (c) => c.points), sum(transcript.past, (c) => c.credits)),
+    semester: ratio(points, credits),
+    overall: ratio(sum(kept, (c) => c.points) + points, sum(kept, (c) => c.credits) + credits),
+  };
+}
+
 const MA261_SOURCE = "https://github.com/Leader-board/Purdue/blob/master/MA261/Exam%20grading%20FAQ.md";
 /** Cutoffs students reported for past semesters, as % of the course total. Estimates, not promises. */
 export const PAST_CURVES = [
@@ -17,6 +42,11 @@ export const PAST_CURVES = [
     course: /\bMA\s*261(00)?\b/, label: "Fall 2020", source: MA261_SOURCE,
     note: "a stricter curve, from a semester with different grading rules",
     scale: [["A+", 95], ["A", 90], ["A-", 87], ["B+", 84], ["B", 80], ["B-", 77], ["C+", 74], ["C", 69], ["C-", 65], ["D+", 60], ["D", 55], ["F", 0]],
+  },
+  {
+    course: /\bSTAT\s*511(00)?\b/, label: "Fall 2024", source: "https://www.coursehero.com/file/241046420/511syllabus-fall24-yuan-5pdf/",
+    note: "one instructor's syllabus, with no minus grades by default and some rounding up",
+    scale: [["A", 90], ["B", 80], ["C", 70], ["D", 60], ["F", 0]],
   },
 ];
 

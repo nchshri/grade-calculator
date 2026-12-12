@@ -41,6 +41,10 @@ nav button[aria-current=true] { background: var(--green); box-shadow: 0 4px 0 va
 nav b { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; background: var(--bg); font: 600 17px var(--round); }
 nav button[aria-current=true] b { background: var(--panel); }
 
+nav b.gpa { width: 50px; }
+.title { display: flex; justify-content: space-between; align-items: center; gap: 14px; } .title button { flex: none; }
+nav button.quiet { justify-content: center; padding: 7px 14px; font-size: 14px; border-radius: 999px; }
+.hidden-course { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px 0 14px; color: var(--soft); font-size: 14px; overflow-wrap: anywhere; }
 .top { display: flex; flex-wrap: wrap; gap: 16px 30px; align-items: center; margin: 14px 0; padding: 20px 24px; background: var(--panel); border-radius: 30px; }
 .score { display: flex; align-items: center; gap: 20px; }
 .big { font-size: 52px; line-height: 1.1; }

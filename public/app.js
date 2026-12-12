@@ -1,7 +1,7 @@
-import { buildCourse, calculate, combinedName, curvesFor, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
+import { bestLetter, buildCourse, calculate, GRADE_POINTS, predictGpa, combinedName, curvesFor, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { grades: null, added: [], settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {}, picked: {} };
+const state = { grades: null, added: [], transcript: null, settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {}, picked: {}, showHidden: false };
 const fmt = (n) => (n === null ? "–" : `${n.toFixed(2)}%`);
 const scale = () => state.settings.scale ?? DEFAULT_SCALE;
 
@@ -46,6 +46,16 @@ async function sync() {
 const saved = (id) => (state.settings.courses[id] ??= {});
 function change(id, edit) {
   edit(saved(id));
+  saveAndRender();
+}
+function setHidden(id, hide) {
+  const hidden = new Set(state.settings.hidden ?? []);
+  if (hide) hidden.add(id); else hidden.delete(id);
+  state.settings.hidden = [...hidden];
+  if (!hide) state.selected = id;
+  saveAndRender();
+}
+function saveAndRender() {
   render();
   api("/api/settings", { method: "PUT", body: JSON.stringify(state.settings) })
     .catch((e) => message(`Settings were not saved: ${e.message}`));
@@ -114,28 +124,100 @@ function scoreBar(pct) {
 function render() {
   // Rebuilding the page would lose the field being tabbed to, so put focus back.
   const focus = document.activeElement?.getAttribute("data-key");
-  const list = [...(state.grades?.courses ?? []), ...state.added].map((raw) => ({ ...buildCourse(raw, state.settings.courses[raw.courseId]), stale: raw.stale, added: raw.added, reported: raw.reported }));
+  const all = [...(state.grades?.courses ?? []), ...state.added].map((raw) => ({ ...buildCourse(raw, state.settings.courses[raw.courseId]), stale: raw.stale, added: raw.added, reported: raw.reported }));
+  const isHidden = (c) => (state.settings.hidden ?? []).includes(c.id);
+  const list = all.filter((c) => !isHidden(c));
+  const hidden = all.filter(isHidden);
   if (!$("sync").disabled) {
     $("status").textContent = state.grades
       ? `Synced ${new Date(state.grades.fetchedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
       : "Not synced yet";
   }
-  if (!list.some((c) => c.id === state.selected)) state.selected = list[0]?.id ?? null;
+  const gpa = state.transcript && gpaRows(all);
+  if (!list.some((c) => c.id === state.selected) && !(gpa && state.selected === "gpa")) state.selected = list[0]?.id ?? null;
   $("courses").replaceChildren(
+    ...(gpa ? [el("button", { "data-key": "nav:gpa", "aria-current": state.selected === "gpa", onclick: () => { state.selected = "gpa"; render(); } },
+      el("span", {}, "Predicted GPA"), el("b", { className: "gpa" }, gpa.low.overall?.toFixed(2) ?? "–"))] : []),
     ...list.map((c) => el("button", { "data-key": `nav:${c.id}`, "aria-current": c.id === state.selected, onclick: () => { state.selected = c.id; render(); } },
       el("span", {}, c.name), el("b", {}, letter(calculate(c).current, scale())))),
     ...(state.grades?.restricted ?? []).map((c) => el("p", { className: "soft" },
       `${c.courseName}: grade access is blocked. `, el("a", { href: c.gradeUrl, target: "_blank", rel: "noopener" }, "Open in Brightspace"))),
+    ...(hidden.length ? [
+      el("button", { className: "quiet", "data-key": "hidden", "aria-expanded": state.showHidden, onclick: () => { state.showHidden = !state.showHidden; render(); } },
+        `${state.showHidden ? "Close hidden classes" : "Hidden classes"} (${hidden.length})`),
+      ...(state.showHidden ? hidden.map((c) => el("div", { className: "hidden-course" }, el("span", {}, c.name),
+        el("button", { className: "quiet", "aria-label": `Show ${c.name}`, onclick: () => setHidden(c.id, false) }, "Show"))) : []),
+    ] : []),
   );
   const c = list.find((x) => x.id === state.selected);
-  $("course").replaceChildren(...(c ? courseView(c)
-    : [el("p", {}, state.grades ? "Brightspace returned no courses with grades." : "Your courses will appear here after the first sync.")]));
-  const grade = c ? calculate(c, state.whatIf[c.id]).current : null;
-  const opened = shown.id !== c?.id;
+  const onGpa = gpa && state.selected === "gpa";
+  $("course").replaceChildren(...(onGpa ? gpaView(gpa) : c ? courseView(c)
+    : [el("p", {}, hidden.length ? "All your classes are hidden. Open Hidden classes to bring one back." : state.grades ? "Brightspace returned no courses with grades." : "Your courses will appear here after the first sync.")]));
+  const grade = onGpa ? gpa.low.overall : c ? calculate(c, state.whatIf[c.id]).current : null;
+  const opened = shown.id !== state.selected;
   for (const n of ["courses", "course"]) $(n).classList.toggle("enter", opened);
   $("course").classList.toggle("changed", !opened && shown.grade !== grade);
-  shown = { id: c?.id, grade };
+  shown = { id: state.selected, grade };
   if (focus) document.querySelector(`[data-key="${CSS.escape(focus)}"]`)?.focus();
+}
+
+// ---- GPA ----
+/** Each class this semester with its likely letter, plus the GPA with and without a curve. */
+function gpaRows(all) {
+  const picked = state.settings.gpa ?? {};
+  const rows = state.transcript.current.map((t) => {
+    const c = all.find((x) => x.id === t.courseId);
+    const guesses = (c && state.whatIf[c.id]) ?? {};
+    const pct = c ? calculate(c, guesses).current : null;
+    let low = null, high = null;
+    if (pct !== null) {
+      const curves = curvesFor(c.name, state.settings.courses[c.id]);
+      const own = curves.filter((v) => !v.source).map((v) => letter(pct, v.scale));
+      const page = c.reported && pct >= c.reported.percent ? [c.reported.letter] : [];
+      low = bestLetter([letter(pct, scale()), ...own, ...page]);
+      high = bestLetter([low, ...curves.map((v) => letter(pct, v.scale))]);
+    }
+    const choice = picked[t.code];
+    const old = state.transcript.past.filter((p) => p.code === t.code).at(-1);
+    return { ...t, pct, low: choice ?? low, high: choice ?? high, choice, old, whatIf: Object.keys(guesses).length > 0 };
+  });
+  const run = (k) => predictGpa(state.transcript, Object.fromEntries(rows.map((r) => [r.code, r[k]])));
+  return { rows, low: run("low"), high: run("high") };
+}
+
+function gpaView({ rows, low, high }) {
+  const show = (n) => (n === null ? "–" : n.toFixed(2));
+  const missing = rows.filter((r) => !r.low);
+  const change = low.overall === null ? 0 : low.overall - low.before;
+  const pick = (r, v) => {
+    state.settings.gpa ??= {};
+    if (v) state.settings.gpa[r.code] = v; else delete state.settings.gpa[r.code];
+    saveAndRender();
+  };
+  return [
+    el("h2", {}, "Predicted GPA"),
+    el("div", { className: "top" },
+      el("div", { className: "score" }, sprout(low.overall === null ? null : low.overall * 25), el("div", {},
+        el("div", { className: "soft" }, "Overall after this semester"),
+        el("div", { className: "big" }, show(low.overall)),
+        high.overall !== low.overall ? el("div", { className: "curve" }, "With past curves: ", el("b", {}, show(high.overall))) : null)),
+      el("div", { className: "goal" },
+        el("div", {}, `Now: ${show(low.before)} (${change >= 0 ? "+" : "−"}${Math.abs(change).toFixed(2)})`),
+        el("div", {}, `This semester: ${show(low.semester)}${high.semester !== low.semester ? `, or ${show(high.semester)} with curves` : ""}`))),
+    missing.length ? el("p", { className: "warn" }, `Not counted yet: ${missing.map((r) => r.code).join(", ")}. Pick an expected grade below to include ${missing.length > 1 ? "them" : "it"}.`) : null,
+    rows.some((r) => r.whatIf) ? el("p", { className: "soft" }, "Includes your what-if scores.") : null,
+    el("h3", {}, "This semester"),
+    table(["Class", "Credits", "Percent", "Likely grade", "With curve", "Use instead"], rows.map((r) => {
+      const s = el("select", { "aria-label": `${r.code} expected grade`, "data-key": `gpa:${r.code}`, onchange: (e) => pick(r, e.target.value) },
+        el("option", { value: "" }, "Automatic"), ...Object.keys(GRADE_POINTS).map((l) => el("option", { value: l }, l)));
+      s.value = r.choice ?? "";
+      return el("tr", {},
+        el("td", {}, r.code, el("small", { className: "members" }, r.title),
+          r.old ? el("small", { className: "members" }, `Retake: ${r.low ? "replaces" : "will replace"} your ${r.old.grade} from ${r.old.term}`) : null),
+        el("td", {}, r.credits), el("td", {}, fmt(r.pct)), el("td", {}, r.low ?? "–"), el("td", {}, r.high ?? "–"), el("td", {}, s));
+    })),
+    el("p", { className: "soft" }, "Likely grades use your percentage so far, so work that isn't graded yet can still change them."),
+  ].filter(Boolean);
 }
 
 function table(heads, rows) {
@@ -260,7 +342,7 @@ function courseView(c) {
   const curveView = [
     el("h3", {}, "Possible curve"),
     el("p", { className: "soft" }, past.length
-      ? "Past cutoffs reported by students. This semester's could be different, so treat these as a rough guess."
+      ? "Past cutoffs found online. This semester's could be different, so treat these as a rough guess."
       : "I don't have past cutoffs for this course. If your instructor or classmates share some, enter them here."),
     table(["Lowest % for", ...letters], [
       ...past.map((v) => curveRow(v.label, letters.map((l) => v.scale.find(([x]) => x === l)?.[1] ?? "–"))),
@@ -277,7 +359,7 @@ function courseView(c) {
   combinedLabel.onkeydown = (e) => { if (e.key === "Enter") doCombine(); };
 
   return [
-    el("h2", {}, c.name),
+    el("div", { className: "title" }, el("h2", {}, c.name), el("button", { className: "quiet", onclick: () => setHidden(c.id, true) }, "Hide class")),
     c.stale && el("p", { className: "warn" }, "The last sync could not read this course. These are older grades."),
     el("div", { className: "top" },
       el("div", { className: "score" }, sprout(r.current), el("div", {},

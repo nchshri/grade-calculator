@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCourse, calculate, curvesFor, guessGroup, key, letter, matchGroup, needed, parseWeights } from "../public/calc.js";
+import { buildCourse, calculate, curvesFor, guessGroup, key, letter, matchGroup, predictGpa, needed, parseWeights } from "../public/calc.js";
 
 const g = (id, name, n, d, wd = null) => ({ gradeObjectId: String(id), name, pointsNumerator: n, pointsDenominator: d, weightedDenominator: wd });
 const build = (grades, saved) => buildCourse({ courseId: 1, courseName: "T", grades }, saved);
@@ -140,6 +140,14 @@ test("curves match the right course and accept partial cutoffs", () => {
 
 test("a multiplier scales its group", () => {
   near(calculate(build([g(1, "Project 1", 90, 100)], { groups: { Project: { weight: 100, multiplier: 1.05 } } })).current, 94.5);
+});
+
+test("predicted GPA replaces a retaken grade once the retake has a letter", () => {
+  const t = { past: [{ code: "MA 1", credits: 4, points: 6.8 }, { code: "CS 1", credits: 4, points: 16 }], current: [{ code: "MA 1", credits: 4 }, { code: "CS 2", credits: 2 }] };
+  near(predictGpa(t, {}).overall, 2.85);
+  const r = predictGpa(t, { "MA 1": "B" });
+  near(r.before, 2.85); near(r.semester, 3); near(r.overall, 28 / 8);
+  near(predictGpa(t, { "MA 1": "F", "CS 2": "A+" }).overall, 24 / 10);
 });
 
 test("letters", () => {

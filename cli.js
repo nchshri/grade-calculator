@@ -9,6 +9,7 @@ try {
   const settings = await load("settings.json", { courses: {} });
   const added = await load("added.json", []);
   for (const raw of [...data.courses, ...added]) {
+    if (settings.hidden?.includes(String(raw.courseId))) continue;
     const r = calculate(buildCourse(raw, settings.courses[raw.courseId] ?? raw.defaults));
     const grade = r.current === null ? "nothing graded" : `${r.current.toFixed(2)}%  ${letter(r.current, settings.scale)}`;
     console.log(`${raw.courseName}\n  ${grade}${raw.stale ? "  (old data)" : ""}`);
