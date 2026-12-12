@@ -9,6 +9,12 @@ const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
 test("names become groups", () => {
   assert.equal(guessGroup("Homework 3: Recursion"), "Homework");
   assert.equal(guessGroup("HW03"), "HW");
+  assert.equal(guessGroup("CS252 Attendance Quiz 20260828"), "Attendance Quiz");
+  assert.equal(guessGroup("CS252 Lab 1 Quiz"), "Lab");
+  assert.equal(guessGroup("MA 26500 Exam 1"), "Exam");
+  assert.equal(guessGroup("HW 101 Review"), "HW");
+  assert.equal(guessGroup("LAB101 Review"), "LAB");
+  assert.equal(guessGroup("CS252"), "CS");
   assert.equal(guessGroup("Final Exam"), "Final Exam");
   assert.equal(key("Quizzes"), key("Quiz"));
   assert.equal(key("Homeworks"), key("HW"));
@@ -77,6 +83,50 @@ test("a removed group does not count, and moving its item out brings the item ba
   near(r.current, 90);
   near(r.totalWeight, 40);
   near(calculate(build(rows, { groups, itemGroup: { 2: "Homework" } })).current, 70);
+});
+
+test("combined groups share one weight and one drop rule", () => {
+  const rows = [g(1, "Quizzes", 10, 20, 20), g(2, "Quiz 1", 2, 10, 50), g(3, "Quiz 2", 8, 10, 50), g(4, "Lab", 10, 10, 30), g(5, "Exam", 70, 100, 50)];
+  const saved = { groups: { Quizzes: { weight: 20 } }, combined: { Coursework: { members: ["Quizzes", "Lab"], weight: 50, drop: 1 } } };
+  const c = build(rows, saved);
+  assert.deepEqual(c.groups.map((x) => [x.name, x.weight]), [["Coursework", 50], ["Exam", 50]]);
+  const r = calculate(c);
+  near(r.groups[0].pct, 90); // drops Quiz 1, ignores the category total row
+  near(r.current, 80);
+  saved.combined.Coursework.hidden = true;
+  near(calculate(build(rows, saved)).current, 70);
+});
+
+test("extra credit adds on top, by weight or by points", () => {
+  const rows = [g(1, "Exam 1", 80, 100), g(2, "Participation 1", 0.1, 0.1), g(3, "Participation 2", 0, 0.1)];
+  const groups = (p) => ({ groups: { Exam: { weight: 60 }, Final: { weight: 40, custom: true }, Participation: { extra: true, ...p } } });
+  const byWeight = calculate(build(rows, groups({ weight: 4 })));
+  near(byWeight.current, 82);
+  near(byWeight.totalWeight, 100);
+  near(0.6 * 80 + 0.4 * needed(byWeight, 90).pct + byWeight.bonus, 90);
+  const byPoints = calculate(build(rows, groups({})));
+  near(byPoints.current, 80.1);
+  assert.deepEqual(byPoints.warnings, []);
+  near(calculate(build(rows, { groups: { Participation: { extra: true } } })).current, 80.1);
+  near(calculate(build([rows[0], g(2, "Bonus", 2, 0)], { groups: { Exam: { weight: 100 }, Bonus: { extra: true } } })).current, 82);
+});
+
+test("scores the user adds count, survive category rules, and warn about duplicates", () => {
+  const saved = {
+    groups: { Homework: { weight: 50 }, Midterm: { weight: 50, custom: true } },
+    manual: [{ id: "manual-1", name: "Midterm", earned: 55, possible: 100 }], itemGroup: { "manual-1": "Midterm" },
+  };
+  const hw = g(1, "Homework 1", 85, 100);
+  const r = calculate(build([hw, g(2, "Seat Assignment Midterm", null, null)], saved));
+  near(r.current, 70);
+  assert.deepEqual(r.warnings, []);
+  assert.match(calculate(build([hw, g(3, "Midterm Exam", 55, 100)], saved)).warnings.join(), /counted twice/);
+  near(calculate(build([hw], { manual: [{ id: "m", name: "Homework", earned: 65, possible: 100 }] })).current, 75);
+});
+
+test("adding a group keeps Brightspace's weights for the others", () => {
+  const c = build([g(1, "Essay", 8, 10, 40)], { groups: { Midterm: { custom: true } } });
+  assert.deepEqual(c.groups.map((x) => x.weight), [40, null]);
 });
 
 test("letters", () => {

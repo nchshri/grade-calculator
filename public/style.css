@@ -70,6 +70,20 @@ td:first-child { white-space: normal; min-width: 150px; font-weight: 700; }
 tr:last-child td { border-bottom: 0; }
 th { font-size: 14px; font-weight: 700; color: var(--soft); }
 tr.off td:first-child { color: var(--soft); text-decoration: line-through; }
+.weights input[type=number] { width: 72px; }
+.weights td:first-child { min-width: 130px; }
+.weights td:last-child { white-space: normal; width: 100px; }
+.weights td:last-child button { margin: 3px 0; }
+.weights th, .weights td { padding-inline: 5px; }
+.weights select { padding-inline: 6px; }
+.weights .bar { width: 90px; }
+.added { color: var(--deep); font-weight: 800; }
+.delete { margin-left: 10px; }
+tr.picked { background: var(--field); }
+.pick { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.pick input { flex: none; }
+.members { display: block; color: var(--soft); font-size: 13px; font-weight: 600; }
+.combine { background: var(--panel); border-radius: 22px; padding: 12px 18px; }
 .bar { width: 110px; height: 10px; margin-top: 3px; border-radius: 9px; background: var(--bg); overflow: hidden; }
 .bar div { height: 100%; border-radius: 9px; background: var(--edge); transform-origin: 0 50%; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; align-items: center; }

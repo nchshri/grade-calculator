@@ -14,9 +14,14 @@ export function key(name) {
     .map((w) => (Object.hasOwn(SYNONYMS, w) ? SYNONYMS[w] : w)).join(" ");
 }
 
+/** "CS252 Lab 1 Quiz" -> "Lab 1 Quiz", but "HW 101 Review" keeps its name. */
+const withoutCourseCode = (name) =>
+  name.replace(/^\s*(?!(?:HW|HWK|LAB|QUIZ|EXAM|TEST|WEEK|UNIT|PROJ|PART|CH)\b|(?:HW|HWK|LAB|QUIZ|EXAM|TEST|WEEK|UNIT|PROJ|PART|CH)\d)[A-Z]{2,5}[ -]?\d{3,5}[A-Z]?[\s:_-]+(?=.*[A-Za-z])/, "");
+
 /** "Homework 3: Recursion" -> "Homework". A name with no number is its own group. */
-export function guessGroup(name) {
-  const m = String(name).match(/^(.*?)[\s\-_#:(]*\d/);
+export function guessGroup(fullName) {
+  const name = withoutCourseCode(String(fullName));
+  const m = name.match(/^(.*?)[\s\-_#:(]*\d/);
   const prefix = m?.[1].trim();
   return prefix && /[a-z].*[a-z]/i.test(prefix) ? prefix : String(name).trim();
 }
@@ -40,11 +45,16 @@ function points(g) {
  * unless the user moved the item.
  */
 export function buildCourse(raw, saved = {}) {
-  const items = (raw.grades ?? []).map((g) => ({
+  // Scores the user typed in, for work that is not on Brightspace yet.
+  const manual = (saved.manual ?? []).map((m) => ({
+    gradeObjectId: m.id, name: m.name, pointsNumerator: m.earned, pointsDenominator: m.possible, manual: true,
+  }));
+  const items = [...(raw.grades ?? []), ...manual].map((g) => ({
     id: String(g.gradeObjectId),
     name: g.name ?? "Untitled",
     ...points(g),
     display: g.displayGrade ?? "",
+    manual: !!g.manual,
     brightspaceWeight: num(g.weightedDenominator),
     group: saved.itemGroup?.[g.gradeObjectId] ?? guessGroup(g.name ?? "Untitled"),
   }));
@@ -59,9 +69,9 @@ export function buildCourse(raw, saved = {}) {
 
   // A category's own row repeats the scores of its items. Counting both would double them.
   for (const it of items) {
-    it.summary = !/\d/.test(it.name) && key(it.name) === key(it.group)
+    it.summary = !it.manual && !/\d/.test(it.name) && key(it.name) === key(it.group)
       && items.some((o) => o !== it && o.group === it.group && /\d/.test(o.name));
-    it.excluded = saved.excluded?.[it.id] ?? (it.summary || isTotalRow(it.name));
+    it.excluded = saved.excluded?.[it.id] ?? (!it.manual && (it.summary || isTotalRow(it.name)));
   }
 
   let names = [...new Set(items.filter((i) => !isTotalRow(i.name) || !i.excluded).map((i) => i.group))];
@@ -69,8 +79,19 @@ export function buildCourse(raw, saved = {}) {
     if (s.custom && !names.some((x) => key(x) === key(n))) names.push(n);
   }
 
+  const settingsFor = (name) => Object.entries(saved.combined ?? {}).find(([n]) => key(n) === key(name))?.[1]
+    ?? Object.entries(saved.groups ?? {}).find(([n]) => key(n) === key(name))?.[1] ?? {};
+
+  // Read Brightspace's weights before combining: they belong to the original groups.
+  const auto = brightspaceWeights(items, names.filter((n) => !settingsFor(n).hidden && !settingsFor(n).extra));
+
+  // Groups the user combined act as one group from here on.
+  const into = (name) => combinedName(saved, name) ?? name;
+  for (const it of items) it.group = into(it.group);
+  names = [...new Set(names.map(into))];
+
   // Groups the user removed: their items stay listed but do not count.
-  const hidden = new Set(Object.entries(saved.groups ?? {}).filter(([, s]) => s.hidden).map(([n]) => key(n)));
+  const hidden = new Set(names.filter((n) => settingsFor(n).hidden).map(key));
   const removedGroups = names.filter((n) => hidden.has(key(n)));
   names = names.filter((n) => !hidden.has(key(n)));
   for (const it of items) {
@@ -78,10 +99,9 @@ export function buildCourse(raw, saved = {}) {
     if (it.removed) it.excluded = true;
   }
 
-  const auto = brightspaceWeights(items, names);
   const groups = names.map((name) => {
-    const s = Object.entries(saved.groups ?? {}).find(([n]) => key(n) === key(name))?.[1] ?? {};
-    const mine = Object.hasOwn(s, "weight");
+    const s = settingsFor(name);
+    const mine = !!s.members || Object.hasOwn(s, "weight");
     return {
       name,
       weight: mine ? num(s.weight) : auto.get(name) ?? null,
@@ -89,9 +109,17 @@ export function buildCourse(raw, saved = {}) {
       drop: Math.max(0, Math.floor(num(s.drop) ?? 0)),
       mode: s.mode === "equal" ? "equal" : "points",
       custom: !!s.custom,
+      members: s.members ?? null,
+      extra: !!s.extra,
     };
   });
   return { id: String(raw.courseId), name: raw.courseName ?? `Course ${raw.courseId}`, items, groups, removedGroups };
+}
+
+/** The combined group that a group name belongs to, or null. */
+export function combinedName(saved, name) {
+  const k = key(name);
+  return Object.entries(saved?.combined ?? {}).find(([n, s]) => key(n) === k || s.members.some((m) => key(m) === k))?.[0] ?? null;
 }
 
 /**
@@ -102,7 +130,8 @@ export function buildCourse(raw, saved = {}) {
 function brightspaceWeights(items, names) {
   const out = new Map();
   for (const n of names) {
-    const own = items.filter((i) => i.group === n);
+    const own = items.filter((i) => i.group === n && !i.manual);
+    if (!own.length) continue; // a group the user added
     const row = own.find((i) => i.summary) ?? (own.length === 1 ? own[0] : null);
     if (!row || !(row.brightspaceWeight > 0)) return new Map();
     out.set(n, row.brightspaceWeight);
@@ -119,6 +148,10 @@ export function letter(pct, scale = DEFAULT_SCALE) {
 /** whatIf: { itemId: score } and/or { "group:<name>": percent } for a group with nothing graded. */
 export function calculate(course, whatIf = {}) {
   const warnings = [];
+  for (const m of course.items.filter((i) => i.manual && !i.excluded)) {
+    const twin = course.items.find((i) => !i.manual && !i.excluded && i.earned !== null && matchGroup(i.name, [m.name]));
+    if (twin) warnings.push(`You added "${m.name}", and Brightspace has a score for "${twin.name}". If they are the same, delete yours so it is not counted twice.`);
+  }
   const groups = course.groups.map((g) => {
     const graded = course.items
       .filter((i) => i.group === g.name && !i.excluded)
@@ -131,6 +164,7 @@ export function calculate(course, whatIf = {}) {
     const kept = regular.slice(dropped.length);
     let earned = kept.reduce((s, i) => s + i.earned, 0);
     const possible = kept.reduce((s, i) => s + i.possible, 0);
+    const rawPoints = earned + extra;
     let pct = null;
     if (kept.length && g.mode === "equal") {
       pct = (kept.reduce((s, i) => s + i.earned / i.possible, 0) / kept.length) * 100;
@@ -138,18 +172,23 @@ export function calculate(course, whatIf = {}) {
     } else if (kept.length) {
       earned += extra;
       pct = (earned / possible) * 100;
-    } else if (extra) {
+    } else if (extra && !(g.extra && g.weight === null)) {
       warnings.push(`"${g.name}" has only bonus points, so it is not counted. Move those items into another group.`);
     }
     const guess = num(whatIf[`group:${g.name}`]);
     const assumed = pct === null && guess !== null;
-    return { ...g, pct: assumed ? guess : pct, assumed, earned, possible, count: kept.length, droppedIds: dropped.map((i) => i.id) };
+    const finalPct = assumed ? guess : pct;
+    // Extra credit adds to the final grade: up to its weight, or its points as they are when it has none.
+    const added = !g.extra ? 0 : g.weight === null ? rawPoints : (g.weight * (finalPct ?? 0)) / 100;
+    return { ...g, pct: finalPct, added, assumed, earned, possible, count: kept.length, droppedIds: dropped.map((i) => i.id) };
   });
 
-  const weighted = groups.some((g) => g.weight > 0);
+  const bonus = groups.reduce((s, g) => s + g.added, 0);
+  const regularGroups = groups.filter((g) => !g.extra);
+  const weighted = regularGroups.some((g) => g.weight > 0);
   let current = null, totalWeight = 0, gradedWeight = 0, secured = 0;
   if (weighted) {
-    for (const g of groups) {
+    for (const g of regularGroups) {
       totalWeight += g.weight ?? 0;
       if (g.weight === null && g.pct !== null) warnings.push(`"${g.name}" has scores but no weight, so it is not counted.`);
       if (g.pct === null || !(g.weight > 0)) continue;
@@ -159,21 +198,22 @@ export function calculate(course, whatIf = {}) {
     if (gradedWeight > 0) current = (secured / gradedWeight) * 100;
     if (Math.abs(totalWeight - 100) > 0.5) warnings.push(`Weights add up to ${+totalWeight.toFixed(2)}%, not 100%.`);
   } else {
-    const used = groups.filter((g) => g.count > 0);
+    const used = regularGroups.filter((g) => g.count > 0);
     const possible = used.reduce((s, g) => s + g.possible, 0);
     if (possible > 0) {
       current = (used.reduce((s, g) => s + g.earned, 0) / possible) * 100;
       warnings.push("No weights set. This is total points earned over points possible, which may not match your syllabus.");
     }
   }
-  return { current, weighted, totalWeight, gradedWeight, secured, groups, warnings };
+  if (current !== null) current += bonus;
+  return { current, bonus, weighted, totalWeight, gradedWeight, secured, groups, warnings };
 }
 
 /** Average needed across every group with nothing graded yet, holding graded groups where they are. */
 export function needed(result, target) {
   const left = result.totalWeight - result.gradedWeight;
   if (!result.weighted || left <= 1e-9) return null;
-  return { pct: (((target / 100) * result.totalWeight - result.secured) / left) * 100, weightLeft: left };
+  return { pct: ((((target - result.bonus) / 100) * result.totalWeight - result.secured) / left) * 100, weightLeft: left };
 }
 
 /** Find "Homework ... 20%" pairs in syllabus text. Suggestions only: the user confirms them. */

@@ -1,7 +1,7 @@
-import { buildCourse, calculate, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
+import { buildCourse, calculate, combinedName, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { grades: null, settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {} };
+const state = { grades: null, settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {}, picked: {} };
 const fmt = (n) => (n === null ? "–" : `${n.toFixed(2)}%`);
 const scale = () => state.settings.scale ?? DEFAULT_SCALE;
 
@@ -52,9 +52,44 @@ function change(id, edit) {
 }
 /** The saved entry for a group, whichever spelling it was saved under. */
 function group(s, name) {
+  const combined = Object.keys(s.combined ?? {}).find((n) => key(n) === key(name));
+  if (combined) return s.combined[combined];
   s.groups ??= {};
   const existing = Object.keys(s.groups).find((n) => key(n) === key(name));
   return (s.groups[existing ?? name] ??= {});
+}
+
+function combine(c, names, label) {
+  const taken = [...c.groups.map((g) => g.name).filter((n) => !names.includes(n)), ...c.removedGroups];
+  if (taken.some((n) => key(n) === key(label))) return message(`There is already a group called "${label}". Pick another name.`);
+  const parts = c.groups.filter((g) => names.includes(g.name));
+  const allExtra = parts.every((g) => g.extra);
+  const weights = parts.filter((g) => allExtra || !g.extra).map((g) => g.weight).filter((w) => w !== null);
+  message("");
+  state.picked[c.id] = new Set();
+  for (const n of names) delete state.whatIf[c.id]?.[`group:${n}`];
+  change(c.id, (x) => {
+    x.combined ??= {};
+    for (const g of parts) if (g.members) ungroupIn(x, g.name, label);
+    x.combined[label] = {
+      members: parts.flatMap((g) => g.members ?? [g.name]),
+      weight: weights.length ? +weights.reduce((a, b) => a + b, 0).toFixed(4) : null,
+      extra: allExtra,
+    };
+  });
+}
+
+/** Undo a combined group. Items placed in it by hand go to `moveTo`, or back to their own group. */
+function ungroupIn(x, name, moveTo) {
+  const combined = Object.keys(x.combined).find((n) => key(n) === key(name));
+  const { members } = x.combined[combined];
+  delete x.combined[combined];
+  if (members.some((m) => key(m) === key(name))) return;
+  for (const [item, g] of Object.entries(x.itemGroup ?? {})) {
+    if (key(g) !== key(name)) continue;
+    if (moveTo) x.itemGroup[item] = moveTo;
+    else delete x.itemGroup[item];
+  }
 }
 
 // ---- Rendering ----
@@ -104,7 +139,7 @@ function render() {
 }
 
 function table(heads, rows) {
-  return el("div", { className: "scroll" }, el("table", {},
+  return el("div", { className: "scroll" }, el("table", { className: heads[0] === "Group" ? "weights" : "" },
     el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", {}, h)))), el("tbody", {}, ...rows)));
 }
 
@@ -135,20 +170,29 @@ function courseView(c) {
     return s;
   };
 
+  const picked = (state.picked[c.id] ??= new Set());
+  for (const n of picked) if (!c.groups.some((g) => g.name === n)) picked.delete(n);
   const groupRows = r.groups.map((g) => {
     const edit = (f) => change(c.id, (x) => f(group(x, g.name)));
-    return el("tr", {},
-      el("td", {}, g.name),
-      el("td", {}, numberInput(`w:${g.name}`, `${g.name} weight`, g.weight, (v) => edit((x) => { x.weight = v === "" ? null : Number(v); }), { min: 0 })),
+    return el("tr", { className: picked.has(g.name) ? "picked" : "" },
+      el("td", {}, el("label", { className: "pick" }, el("input", {
+        type: "checkbox", checked: picked.has(g.name), "aria-label": `Select ${g.name}`, "data-key": id(`p:${g.name}`),
+        onchange: (e) => { if (e.target.checked) picked.add(g.name); else picked.delete(g.name); render(); },
+      }), el("span", {}, g.name, g.members ? el("small", { className: "members" }, g.members.join(", ")) : null))),
+      el("td", {}, numberInput(`w:${g.name}`, `${g.name} weight`, g.weight, (v) => edit((x) => { x.weight = v === "" ? null : Number(v); }), { min: 0, placeholder: g.extra ? "points" : "" })),
+      el("td", {}, select(`t:${g.name}`, `${g.name}: how the group counts`, [["", "Regular"], ["1", "Extra credit"]], g.extra ? "1" : "", (v) => edit((x) => { x.extra = !!v; }))),
       el("td", {}, numberInput(`d:${g.name}`, `${g.name}: number of lowest scores dropped`, g.drop, (v) => edit((x) => { x.drop = Number(v); }), { min: 0, step: 1 })),
       el("td", {}, select(`m:${g.name}`, `${g.name}: how items are weighted`, [["points", "By points"], ["equal", "Equally"]], g.mode, (v) => edit((x) => { x.mode = v; }))),
-      el("td", {}, ...(g.pct !== null && !g.assumed ? [fmt(g.pct), scoreBar(g.pct)]
+      el("td", {}, g.extra ? el("div", { className: "added" }, `+${g.added.toFixed(2)}% to grade`) : null, ...(g.pct !== null && !g.assumed ? [fmt(g.pct), scoreBar(g.pct)]
         : [numberInput(`gw:${g.name}`, `${g.name} what-if percent`, guesses[`group:${g.name}`], (v) => guess(`group:${g.name}`, v), { placeholder: "what if" })])),
-      el("td", {}, el("button", {
+      el("td", {}, g.members ? el("button", {
+        className: "quiet", "aria-label": `Ungroup ${g.name}`,
+        onclick: () => { delete guesses[`group:${g.name}`]; change(c.id, (x) => ungroupIn(x, g.name)); },
+      }, "Ungroup") : null, " ", el("button", {
         className: "quiet", "aria-label": `Remove ${g.name}`,
         onclick: () => {
           delete guesses[`group:${g.name}`];
-          if (c.items.some((i) => i.group === g.name)) edit((x) => { x.hidden = true; });
+          if (g.members || c.items.some((i) => i.group === g.name)) edit((x) => { x.hidden = true; });
           else change(c.id, (x) => { for (const n of Object.keys(x.groups ?? {})) if (key(n) === key(g.name)) delete x.groups[n]; });
         },
       }, "Remove")));
@@ -158,22 +202,56 @@ function courseView(c) {
   const itemRows = c.items.map((i) => {
     const groups = [...new Set([...c.groups.map((g) => g.name), i.group])].map((n) => [n, n]);
     return el("tr", { className: i.excluded || dropped.has(i.id) ? "off" : "" },
-      el("td", {}, i.name),
+      el("td", {}, i.name, i.manual ? el("small", { className: "members" }, "Added by you") : null),
       el("td", {}, i.earned === null ? (i.display || "Not graded") : `${+i.earned.toFixed(2)} / ${+i.possible.toFixed(2)}`),
       el("td", {}, i.possible === null || i.removed ? "" : numberInput(`i:${i.id}`, `${i.name} what-if points`, guesses[i.id], (v) => guess(i.id, v), { placeholder: "points" })),
       el("td", {}, select(`g:${i.id}`, `${i.name} group`, groups, i.group, (v) => change(c.id, (x) => { (x.itemGroup ??= {})[i.id] = v; }))),
       el("td", {}, el("input", {
         type: "checkbox", checked: !i.excluded, disabled: i.removed, "aria-label": `Count ${i.name}`, "data-key": id(`x:${i.id}`),
         onchange: (e) => change(c.id, (x) => { (x.excluded ??= {})[i.id] = !e.target.checked; }),
-      }), i.removed ? " group removed" : dropped.has(i.id) ? " dropped" : i.summary && i.excluded ? " category total" : ""));
+      }), i.removed ? " group removed" : dropped.has(i.id) ? " dropped" : i.summary && i.excluded ? " category total" : "",
+        i.manual ? el("button", {
+          className: "quiet delete", "aria-label": `Delete ${i.name}`,
+          onclick: () => {
+            delete guesses[i.id];
+            change(c.id, (x) => { x.manual = x.manual.filter((m) => m.id !== i.id); delete x.itemGroup?.[i.id]; delete x.excluded?.[i.id]; });
+          },
+        }, "Delete") : null));
   });
 
   const newGroup = el("input", { placeholder: "e.g. Final exam", "aria-label": "New group name", "data-key": id("new") });
   const addGroup = () => {
     const n = newGroup.value.trim();
+    const inside = combinedName(state.settings.courses[c.id], n);
+    if (n && inside) return message(`"${n}" is already part of "${inside}". Ungroup it first.`);
     if (n && !c.groups.some((g) => key(g.name) === key(n))) change(c.id, (x) => { const g = group(x, n); g.custom = true; delete g.hidden; });
   };
   newGroup.onkeydown = (e) => { if (e.key === "Enter") addGroup(); };
+
+  // Adding a score that is not on Brightspace
+  const field = (label, props) => el("input", { "aria-label": label, "data-key": id(`add:${label}`), ...props });
+  const addName = field("Item name", { placeholder: "e.g. Midterm" });
+  const addEarned = field("Points earned", { type: "number", step: "any", placeholder: "score" });
+  const addPossible = field("Points possible", { type: "number", step: "any", min: 0, value: "100" });
+  const waiting = r.groups.find((g) => !c.items.some((i) => i.group === g.name && i.earned !== null && !i.excluded));
+  const addTo = select("add:group", "Group for the new item", [...c.groups.map((g) => [g.name, g.name]), ["", "New group from name"]], waiting?.name ?? "", () => {});
+  const addItem = () => {
+    const name = addName.value.trim() || addTo.value;
+    if (!name) return message("Give the item a name.");
+    if (addEarned.value === "" || addPossible.value === "" || Number(addPossible.value) < 0) return message("Enter the score and what it is out of.");
+    message("");
+    const itemId = `manual-${crypto.randomUUID()}`;
+    delete guesses[`group:${addTo.value}`]; // the real score replaces the guess
+    change(c.id, (x) => {
+      (x.manual ??= []).push({ id: itemId, name, earned: Number(addEarned.value), possible: Number(addPossible.value) });
+      if (addTo.value) (x.itemGroup ??= {})[itemId] = addTo.value;
+    });
+  };
+  for (const f of [addName, addEarned, addPossible]) f.onkeydown = (e) => { if (e.key === "Enter") addItem(); };
+
+  const combinedLabel = el("input", { value: [...picked].join(" + "), "aria-label": "Name for the combined group", "data-key": id("combined") });
+  const doCombine = () => { const n = combinedLabel.value.trim(); if (key(n)) combine(c, [...picked], n); };
+  combinedLabel.onkeydown = (e) => { if (e.key === "Enter") doCombine(); };
 
   return [
     el("h2", {}, c.name),
@@ -189,8 +267,12 @@ function courseView(c) {
       exploring ? el("button", { onclick: () => { state.whatIf[c.id] = {}; render(); } }, "Clear what-if scores") : null),
     ...r.warnings.map((w) => el("p", { className: "warn" }, w)),
     c.groups.some((g) => g.fromBrightspace) && el("p", { className: "soft" }, "Weights came from Brightspace. Check them against your syllabus."),
+    c.groups.some((g) => g.extra) ? el("p", { className: "soft" }, "Extra credit adds on top of your grade. Its weight is the most it can add. Leave the weight blank to add its points straight on, so 0.1 points adds 0.1%.") : null,
     el("h3", {}, "Weights"),
-    table(["Group", "Weight %", "Drop lowest", "Items weighted", "Score", ""], groupRows),
+    table(["Group", "Weight %", "Counts as", "Drop lowest", "Items weighted", "Score", ""], groupRows),
+    picked.size > 1 ? el("div", { className: "actions combine" }, el("span", {}, `Combine ${picked.size} groups as`), combinedLabel,
+      el("button", { onclick: doCombine }, "Group together"), el("button", { className: "quiet", onclick: () => { picked.clear(); render(); } }, "Cancel"))
+      : c.groups.length > 1 ? el("p", { className: "soft" }, picked.size ? "Tick one more group to combine them." : "Tick two or more groups to combine them into one.") : null,
     el("div", { className: "actions" }, newGroup, el("button", { onclick: addGroup }, "Add group"),
       el("button", { onclick: (e) => findWeights(c, e.target) }, "Find weights in syllabus")),
     c.removedGroups.length ? el("div", { className: "actions" }, el("span", { className: "soft" }, "Removed (not counted):"),
@@ -198,6 +280,8 @@ function courseView(c) {
     suggestionView(c),
     el("h3", {}, "Items"),
     c.items.length ? table(["Item", "Score", "What if", "Group", "Count"], itemRows) : el("p", { className: "soft" }, "No grades have been released yet."),
+    el("h3", {}, "Add a score that isn't on Brightspace"),
+    el("div", { className: "actions combine" }, addName, addEarned, "out of", addPossible, "in", addTo, el("button", { onclick: addItem }, "Add item")),
   ].filter(Boolean);
 }
 
@@ -216,13 +300,19 @@ function suggestionView(c) {
   if (!list) return null;
   if (!list.length) return el("p", { className: "soft" }, "No weights found in the Brightspace syllabus. Enter them above.");
   const names = c.groups.map((g) => g.name);
+  const targetOf = (name) => matchGroup(name, names) ?? combinedName(state.settings.courses[c.id], name);
   const apply = () => {
     delete state.suggestions[c.id];
     change(c.id, (x) => {
+      // Several syllabus lines can belong to one group, so add them up.
+      const totals = new Map();
       for (const { name, weight } of list) {
-        const hit = matchGroup(name, names);
-        const g = group(x, hit ?? name);
-        if (!hit) g.custom = true;
+        const to = targetOf(name) ?? name;
+        totals.set(to, (totals.get(to) ?? 0) + weight);
+      }
+      for (const [name, weight] of totals) {
+        const g = group(x, name);
+        if (!names.includes(name)) g.custom = true;
         g.weight = weight;
         delete g.hidden;
       }
@@ -231,7 +321,7 @@ function suggestionView(c) {
   const total = +list.reduce((a, b) => a + b.weight, 0).toFixed(2);
   return el("div", {},
     el("p", {}, `Found in the syllabus (total ${total}%). Check these before applying:`),
-    el("ul", {}, ...list.map((s) => el("li", {}, `${s.name}: ${s.weight}% → ${matchGroup(s.name, names) ?? "new group"}`))),
+    el("ul", {}, ...list.map((s) => el("li", {}, `${s.name}: ${s.weight}% → ${targetOf(s.name) ?? "new group"}`))),
     el("div", { className: "actions" }, el("button", { onclick: apply }, "Apply weights"),
       el("button", { onclick: () => { delete state.suggestions[c.id]; render(); } }, "Dismiss")));
 }
