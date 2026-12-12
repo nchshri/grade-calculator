@@ -1,0 +1,22 @@
+{
+  "name": "grade-calculator",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "login": "brightspace-mcp-server setup --purdue --sign-in",
+    "doctor": "brightspace-mcp-server doctor",
+    "start": "node server.js",
+    "grades": "node cli.js",
+    "demo": "node test/demo.js",
+    "test": "node --test test/calc.test.js",
+    "login:window": "set D2L_HEADLESS=false&& set D2L_NO_UPDATE_CHECK=1&& brightspace-mcp-server auth"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
+    "brightspace-mcp-server": "8.1.0"
+  }
+}
