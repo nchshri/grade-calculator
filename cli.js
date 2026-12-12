@@ -7,8 +7,9 @@ import { buildCourse, calculate, letter } from "./public/calc.js";
 try {
   const data = await sync();
   const settings = await load("settings.json", { courses: {} });
-  for (const raw of data.courses) {
-    const r = calculate(buildCourse(raw, settings.courses[raw.courseId]));
+  const added = await load("added.json", []);
+  for (const raw of [...data.courses, ...added]) {
+    const r = calculate(buildCourse(raw, settings.courses[raw.courseId] ?? raw.defaults));
     const grade = r.current === null ? "nothing graded" : `${r.current.toFixed(2)}%  ${letter(r.current, settings.scale)}`;
     console.log(`${raw.courseName}\n  ${grade}${raw.stale ? "  (old data)" : ""}`);
     for (const w of r.warnings) console.log(`  ! ${w}`);

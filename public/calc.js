@@ -5,6 +5,30 @@ export const DEFAULT_SCALE = [
   ["C+", 77], ["C", 73], ["C-", 70], ["D+", 67], ["D", 63], ["D-", 60], ["F", 0],
 ];
 
+const MA261_SOURCE = "https://github.com/Leader-board/Purdue/blob/master/MA261/Exam%20grading%20FAQ.md";
+/** Cutoffs students reported for past semesters, as % of the course total. Estimates, not promises. */
+export const PAST_CURVES = [
+  {
+    course: /\bMA\s*261(00)?\b/, label: "Fall 2019", source: MA261_SOURCE,
+    note: "average of two TAs' cutoffs, converted from points out of 550",
+    scale: [["A+", 91.3], ["A", 84.8], ["A-", 79.5], ["B+", 75.8], ["B", 72.1], ["B-", 68.7], ["C+", 65.6], ["C", 62.8], ["C-", 55.9], ["D+", 50.5], ["D", 47.6], ["F", 0]],
+  },
+  {
+    course: /\bMA\s*261(00)?\b/, label: "Fall 2020", source: MA261_SOURCE,
+    note: "a stricter curve, from a semester with different grading rules",
+    scale: [["A+", 95], ["A", 90], ["A-", 87], ["B+", 84], ["B", 80], ["B-", 77], ["C+", 74], ["C", 69], ["C-", 65], ["D+", 60], ["D", 55], ["F", 0]],
+  },
+];
+
+/** Every curve to show for a course: past semesters, then the user's own cutoffs. */
+export function curvesFor(courseName, saved = {}) {
+  const own = Object.entries(saved.curve ?? {}).filter(([, v]) => num(v) !== null).map(([l, v]) => [l, Number(v)]);
+  return [
+    ...PAST_CURVES.filter((c) => c.course.test(courseName)),
+    ...(own.length ? [{ label: "Your cutoffs", scale: [...own, ["F", -Infinity]] }] : []),
+  ];
+}
+
 const SYNONYMS = { hw: "homework", hwk: "homework", assn: "assignment", mt: "midterm", proj: "project" };
 
 /** "Homeworks" and "HW" both become "homework", so names can be compared. */
@@ -111,6 +135,7 @@ export function buildCourse(raw, saved = {}) {
       custom: !!s.custom,
       members: s.members ?? null,
       extra: !!s.extra,
+      multiplier: num(s.multiplier),
     };
   });
   return { id: String(raw.courseId), name: raw.courseName ?? `Course ${raw.courseId}`, items, groups, removedGroups };
@@ -175,6 +200,7 @@ export function calculate(course, whatIf = {}) {
     } else if (extra && !(g.extra && g.weight === null)) {
       warnings.push(`"${g.name}" has only bonus points, so it is not counted. Move those items into another group.`);
     }
+    if (pct !== null && g.multiplier !== null) pct *= g.multiplier; // e.g. from peer evaluations
     const guess = num(whatIf[`group:${g.name}`]);
     const assumed = pct === null && guess !== null;
     const finalPct = assumed ? guess : pct;

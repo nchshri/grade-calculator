@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildCourse, calculate, guessGroup, key, letter, matchGroup, needed, parseWeights } from "../public/calc.js";
+import { buildCourse, calculate, curvesFor, guessGroup, key, letter, matchGroup, needed, parseWeights } from "../public/calc.js";
 
 const g = (id, name, n, d, wd = null) => ({ gradeObjectId: String(id), name, pointsNumerator: n, pointsDenominator: d, weightedDenominator: wd });
 const build = (grades, saved) => buildCourse({ courseId: 1, courseName: "T", grades }, saved);
@@ -127,6 +127,19 @@ test("scores the user adds count, survive category rules, and warn about duplica
 test("adding a group keeps Brightspace's weights for the others", () => {
   const c = build([g(1, "Essay", 8, 10, 40)], { groups: { Midterm: { custom: true } } });
   assert.deepEqual(c.groups.map((x) => x.weight), [40, null]);
+});
+
+test("curves match the right course and accept partial cutoffs", () => {
+  const [y19, y20] = curvesFor("Fall 2026 MA 261 241 242 243 REC - Merge");
+  assert.equal(letter(56, y19.scale), "C-");
+  assert.equal(letter(56, y20.scale), "D");
+  assert.equal(curvesFor("Fall 2026 CS 25200-LE1 LEC").length, 0);
+  const [own] = curvesFor("CS 252", { curve: { A: 80, C: 50 } });
+  assert.deepEqual([85, 60, 10].map((p) => letter(p, own.scale)), ["A", "C", "F"]);
+});
+
+test("a multiplier scales its group", () => {
+  near(calculate(build([g(1, "Project 1", 90, 100)], { groups: { Project: { weight: 100, multiplier: 1.05 } } })).current, 94.5);
 });
 
 test("letters", () => {

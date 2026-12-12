@@ -78,6 +78,10 @@ tr.off td:first-child { color: var(--soft); text-decoration: line-through; }
 .weights select { padding-inline: 6px; }
 .weights .bar { width: 90px; }
 .added { color: var(--deep); font-weight: 800; }
+.curve { color: var(--soft); font-size: 15px; } .curve b { color: var(--deep); font-size: 17px; }
+.cutoffs th, .cutoffs td { padding-inline: 3px; } .cutoffs td:first-child { min-width: 84px; }
+.cutoffs input[type=number] { width: 50px; padding-inline: 4px; text-align: center; border-radius: 11px; appearance: textfield; }
+.cutoffs input::-webkit-inner-spin-button { appearance: none; }
 .delete { margin-left: 10px; }
 tr.picked { background: var(--field); }
 .pick { display: flex; align-items: center; gap: 10px; cursor: pointer; }

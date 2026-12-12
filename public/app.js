@@ -1,7 +1,7 @@
-import { buildCourse, calculate, combinedName, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
+import { buildCourse, calculate, combinedName, curvesFor, DEFAULT_SCALE, key, letter, matchGroup, needed } from "./calc.js";
 
 const $ = (id) => document.getElementById(id);
-const state = { grades: null, settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {}, picked: {} };
+const state = { grades: null, added: [], settings: { courses: {} }, selected: null, whatIf: {}, suggestions: {}, picked: {} };
 const fmt = (n) => (n === null ? "–" : `${n.toFixed(2)}%`);
 const scale = () => state.settings.scale ?? DEFAULT_SCALE;
 
@@ -114,7 +114,7 @@ function scoreBar(pct) {
 function render() {
   // Rebuilding the page would lose the field being tabbed to, so put focus back.
   const focus = document.activeElement?.getAttribute("data-key");
-  const list = (state.grades?.courses ?? []).map((raw) => ({ ...buildCourse(raw, state.settings.courses[raw.courseId]), stale: raw.stale }));
+  const list = [...(state.grades?.courses ?? []), ...state.added].map((raw) => ({ ...buildCourse(raw, state.settings.courses[raw.courseId]), stale: raw.stale, added: raw.added, reported: raw.reported }));
   if (!$("sync").disabled) {
     $("status").textContent = state.grades
       ? `Synced ${new Date(state.grades.fetchedAt).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`
@@ -139,7 +139,7 @@ function render() {
 }
 
 function table(heads, rows) {
-  return el("div", { className: "scroll" }, el("table", { className: heads[0] === "Group" ? "weights" : "" },
+  return el("div", { className: "scroll" }, el("table", { className: { Group: "weights", "Lowest % for": "cutoffs" }[heads[0]] ?? "" },
     el("thead", {}, el("tr", {}, ...heads.map((h) => el("th", {}, h)))), el("tbody", {}, ...rows)));
 }
 
@@ -183,7 +183,8 @@ function courseView(c) {
       el("td", {}, select(`t:${g.name}`, `${g.name}: how the group counts`, [["", "Regular"], ["1", "Extra credit"]], g.extra ? "1" : "", (v) => edit((x) => { x.extra = !!v; }))),
       el("td", {}, numberInput(`d:${g.name}`, `${g.name}: number of lowest scores dropped`, g.drop, (v) => edit((x) => { x.drop = Number(v); }), { min: 0, step: 1 })),
       el("td", {}, select(`m:${g.name}`, `${g.name}: how items are weighted`, [["points", "By points"], ["equal", "Equally"]], g.mode, (v) => edit((x) => { x.mode = v; }))),
-      el("td", {}, g.extra ? el("div", { className: "added" }, `+${g.added.toFixed(2)}% to grade`) : null, ...(g.pct !== null && !g.assumed ? [fmt(g.pct), scoreBar(g.pct)]
+      el("td", {}, g.extra ? el("div", { className: "added" }, `+${g.added.toFixed(2)}% to grade`) : null, ...(g.pct !== null && !g.assumed ? [fmt(g.pct), scoreBar(g.pct), g.multiplier === null ? null : el("label", { className: "soft" }, "includes × ",
+          numberInput(`x:${g.name}`, `${g.name} multiplier`, g.multiplier, (v) => edit((x) => { x.multiplier = v === "" ? 1 : Number(v); }), { min: 0 }))]
         : [numberInput(`gw:${g.name}`, `${g.name} what-if percent`, guesses[`group:${g.name}`], (v) => guess(`group:${g.name}`, v), { placeholder: "what if" })])),
       el("td", {}, g.members ? el("button", {
         className: "quiet", "aria-label": `Ungroup ${g.name}`,
@@ -202,8 +203,10 @@ function courseView(c) {
   const itemRows = c.items.map((i) => {
     const groups = [...new Set([...c.groups.map((g) => g.name), i.group])].map((n) => [n, n]);
     return el("tr", { className: i.excluded || dropped.has(i.id) ? "off" : "" },
-      el("td", {}, i.name, i.manual ? el("small", { className: "members" }, "Added by you") : null),
-      el("td", {}, i.earned === null ? (i.display || "Not graded") : `${+i.earned.toFixed(2)} / ${+i.possible.toFixed(2)}`),
+      el("td", {}, i.name, i.manual && !c.added ? el("small", { className: "members" }, "Added by you") : null),
+      el("td", {}, ...(i.manual ? [numberInput(`s:${i.id}`, `${i.name} score`, i.earned, (v) => change(c.id, (x) => {
+        x.manual.find((m) => m.id === i.id).earned = v === "" ? null : Number(v);
+      })), ` / ${i.possible}`] : [i.earned === null ? (i.display || "Not graded") : `${+i.earned.toFixed(2)} / ${+i.possible.toFixed(2)}`])),
       el("td", {}, i.possible === null || i.removed ? "" : numberInput(`i:${i.id}`, `${i.name} what-if points`, guesses[i.id], (v) => guess(i.id, v), { placeholder: "points" })),
       el("td", {}, select(`g:${i.id}`, `${i.name} group`, groups, i.group, (v) => change(c.id, (x) => { (x.itemGroup ??= {})[i.id] = v; }))),
       el("td", {}, el("input", {
@@ -249,6 +252,26 @@ function courseView(c) {
   };
   for (const f of [addName, addEarned, addPossible]) f.onkeydown = (e) => { if (e.key === "Enter") addItem(); };
 
+  const own = state.settings.courses[c.id]?.curve ?? {};
+  const curves = curvesFor(c.name, state.settings.courses[c.id]);
+  const past = curves.filter((v) => v.source);
+  const letters = DEFAULT_SCALE.map(([l]) => l).filter((l) => l !== "F");
+  const curveRow = (label, cells) => el("tr", {}, el("td", {}, label), ...cells.map((x) => el("td", {}, x)));
+  const curveView = [
+    el("h3", {}, "Possible curve"),
+    el("p", { className: "soft" }, past.length
+      ? "Past cutoffs reported by students. This semester's could be different, so treat these as a rough guess."
+      : "I don't have past cutoffs for this course. If your instructor or classmates share some, enter them here."),
+    table(["Lowest % for", ...letters], [
+      ...past.map((v) => curveRow(v.label, letters.map((l) => v.scale.find(([x]) => x === l)?.[1] ?? "–"))),
+      curveRow("Your cutoffs", letters.map((l) => numberInput(`curve:${l}`, `${l} cutoff`, own[l], (v) => change(c.id, (x) => {
+        x.curve ??= {};
+        if (v === "") delete x.curve[l]; else x.curve[l] = Number(v);
+      }), { min: 0 }))),
+    ]),
+    ...past.map((v) => el("p", { className: "soft" }, `${v.label}: ${v.note}. `, el("a", { href: v.source, target: "_blank", rel: "noopener" }, "Source"))),
+  ];
+
   const combinedLabel = el("input", { value: [...picked].join(" + "), "aria-label": "Name for the combined group", "data-key": id("combined") });
   const doCombine = () => { const n = combinedLabel.value.trim(); if (key(n)) combine(c, [...picked], n); };
   combinedLabel.onkeydown = (e) => { if (e.key === "Enter") doCombine(); };
@@ -259,7 +282,9 @@ function courseView(c) {
     el("div", { className: "top" },
       el("div", { className: "score" }, sprout(r.current), el("div", {},
         el("div", { className: "soft" }, exploring ? `With what-if scores (actual: ${fmt(real.current)})` : "Current grade"),
-        el("div", { className: "big" }, fmt(r.current), el("small", {}, letter(r.current, scale()))))),
+        el("div", { className: "big" }, fmt(r.current), el("small", {}, letter(r.current, scale()))),
+        c.reported ? el("div", { className: "curve" }, `Class page said ${c.reported.percent.toFixed(2)}%, `, el("b", {}, c.reported.letter), ` on ${c.reported.date}`) : null,
+        ...(r.current === null ? [] : curves.map((v) => el("div", { className: "curve" }, `${v.label === "Your cutoffs" ? "With your cutoffs" : `If curved like ${v.label}`}: `, el("b", {}, letter(r.current, v.scale))))))),
       el("div", { className: "goal" },
         el("label", { className: "soft" }, "To finish with ",
           numberInput("target", "Target percent", target, (v) => change(c.id, (x) => { x.target = v === "" ? 90 : Number(v); })), " % you need"),
@@ -274,7 +299,7 @@ function courseView(c) {
       el("button", { onclick: doCombine }, "Group together"), el("button", { className: "quiet", onclick: () => { picked.clear(); render(); } }, "Cancel"))
       : c.groups.length > 1 ? el("p", { className: "soft" }, picked.size ? "Tick one more group to combine them." : "Tick two or more groups to combine them into one.") : null,
     el("div", { className: "actions" }, newGroup, el("button", { onclick: addGroup }, "Add group"),
-      el("button", { onclick: (e) => findWeights(c, e.target) }, "Find weights in syllabus")),
+      c.added ? null : el("button", { onclick: (e) => findWeights(c, e.target) }, "Find weights in syllabus")),
     c.removedGroups.length ? el("div", { className: "actions" }, el("span", { className: "soft" }, "Removed (not counted):"),
       ...c.removedGroups.map((n) => el("button", { className: "quiet", onclick: () => change(c.id, (x) => { delete group(x, n).hidden; }) }, `Restore ${n}`))) : null,
     suggestionView(c),
@@ -282,6 +307,7 @@ function courseView(c) {
     c.items.length ? table(["Item", "Score", "What if", "Group", "Count"], itemRows) : el("p", { className: "soft" }, "No grades have been released yet."),
     el("h3", {}, "Add a score that isn't on Brightspace"),
     el("div", { className: "actions combine" }, addName, addEarned, "out of", addPossible, "in", addTo, el("button", { onclick: addItem }, "Add item")),
+    ...curveView,
   ].filter(Boolean);
 }
 
@@ -331,6 +357,8 @@ const isOld = () => !state.grades || Date.now() - new Date(state.grades.fetchedA
 $("sync").onclick = sync;
 try {
   Object.assign(state, await api("/api/state"));
+  // Classes from outside Brightspace start with their own settings until the user edits them.
+  for (const c of state.added) state.settings.courses[c.courseId] ??= structuredClone(c.defaults);
   render();
   if (isOld()) sync();
   setInterval(() => { if (isOld() && !$("sync").disabled && !document.hidden) sync(); }, 5 * 60_000);
